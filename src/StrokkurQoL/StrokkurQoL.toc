@@ -11,4 +11,5 @@ Core.lua
 Modules\AutoRepair.lua
 Modules\SellJunk.lua
 Modules\HidePlayerFrame.lua
+Modules\Reminders.lua
 Options.lua

@@ -20,9 +20,13 @@ end
 
 local function RefreshAll()
     for _, cb in ipairs(widgets) do
-        cb:SetChecked(ns.Get(cb.key) and true or false)
-        if cb.parentKey then
-            SetCheckEnabled(cb, ns.Get(cb.parentKey) and true or false)
+        if cb.Refresh then
+            cb:Refresh()
+        else
+            cb:SetChecked(ns.Get(cb.key) and true or false)
+            if cb.parentKey then
+                SetCheckEnabled(cb, ns.Get(cb.parentKey) and true or false)
+            end
         end
     end
 end
@@ -57,6 +61,147 @@ local function CreateCheck(parent, x, y, def, parentKey)
     local height = 26 + (def.tooltip and (cb.desc:GetStringHeight() + 2) or 0)
     return cb, height
 end
+
+---------------------------------------------------------------------------
+-- Item-Auswahl (Einstellung mit type = "item", Wert = Item-ID, 0 = automatisch)
+---------------------------------------------------------------------------
+
+local AUTO_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
+local ROW_HEIGHT = 20
+local PICKER_WIDTH = 240
+
+local function ItemName(id)
+    if not id or id == 0 then return "Automatisch" end
+    local name = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
+    if not name and GetItemInfo then name = GetItemInfo(id) end
+    if not name and C_Item and C_Item.RequestLoadItemDataByID then
+        C_Item.RequestLoadItemDataByID(id) -- Name kommt per GET_ITEM_INFO_RECEIVED
+    end
+    return name or ("Item " .. id)
+end
+
+local function ItemIcon(id)
+    if not id or id == 0 then return AUTO_ICON end
+    local icon = C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)
+    if not icon and GetItemIcon then icon = GetItemIcon(id) end
+    return icon or AUTO_ICON
+end
+
+local function ItemText(id)
+    return ("|T%s:16|t %s"):format(ItemIcon(id), ItemName(id))
+end
+
+local popup -- gemeinsame Liste für alle Auswahlfelder
+
+local function CreatePopup()
+    local p = CreateFrame("Frame", nil, window, "BackdropTemplate")
+    p:SetFrameStrata("DIALOG")
+    p:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 16, edgeSize = 16,
+        insets = { left = 4, right = 4, top = 4, bottom = 4 },
+    })
+    p:SetBackdropColor(0, 0, 0, 0.95)
+    p:EnableMouse(true)
+    p.rows = {}
+    p:Hide()
+    return p
+end
+
+local function GetRow(i)
+    local row = popup.rows[i]
+    if row then return row end
+    row = CreateFrame("Button", nil, popup)
+    row:SetSize(PICKER_WIDTH - 12, ROW_HEIGHT)
+    row:SetPoint("TOPLEFT", 6, -6 - (i - 1) * ROW_HEIGHT)
+    row:SetNormalFontObject("GameFontHighlightSmall")
+    row:SetDisabledFontObject("GameFontDisableSmall")
+    row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    row:SetText(" ")
+    row:GetFontString():ClearAllPoints()
+    row:GetFontString():SetPoint("LEFT", 4, 0)
+    row:SetScript("OnClick", function(self)
+        ns.Set(popup.owner.key, self.id)
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        popup:Hide()
+        RefreshAll()
+    end)
+    popup.rows[i] = row
+    return row
+end
+
+local function OpenPicker(owner)
+    popup = popup or CreatePopup()
+    if popup:IsShown() and popup.owner == owner then popup:Hide() return end
+    popup.owner = owner
+
+    -- Automatisch, alles Passende aus den Taschen, und die aktuelle Wahl
+    local ids, seen = { 0 }, { [0] = true }
+    for _, id in ipairs(owner.def.candidates and owner.def.candidates() or {}) do
+        if not seen[id] then seen[id] = true table.insert(ids, id) end
+    end
+    local current = ns.Get(owner.key) or 0
+    if not seen[current] then table.insert(ids, current) end
+
+    local n = #ids
+    for i, id in ipairs(ids) do
+        local row = GetRow(i)
+        row.id = id
+        row:SetText(ItemText(id) .. (id == current and "  |TInterface\\RaidFrame\\ReadyCheck-Ready:14|t" or ""))
+        row:Enable()
+        row:Show()
+    end
+    if n == 1 then -- nur "Automatisch": Hinweis anzeigen
+        n = 2
+        local row = GetRow(2)
+        row:SetText("Keine passenden Items in den Taschen")
+        row:Disable()
+        row:Show()
+    end
+    for i = n + 1, #popup.rows do popup.rows[i]:Hide() end
+
+    popup:SetSize(PICKER_WIDTH, n * ROW_HEIGHT + 12)
+    popup:ClearAllPoints()
+    popup:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
+    popup:Show()
+end
+
+-- Erzeugt ein Auswahlfeld mit Beschriftung links und Knopf rechts.
+local function CreateItemPicker(parent, x, y, def)
+    local label = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    label:SetPoint("TOPLEFT", x + 30, y - 5)
+    label:SetText(def.name)
+
+    local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    btn:SetSize(PICKER_WIDTH, 24)
+    btn:SetPoint("TOPLEFT", x + 130, y)
+    btn.key = def.key
+    btn.def = def
+    btn:GetFontString():SetJustifyH("LEFT")
+    btn:GetFontString():ClearAllPoints()
+    btn:GetFontString():SetPoint("LEFT", 8, 0)
+    btn:GetFontString():SetPoint("RIGHT", -8, 0)
+    btn:SetScript("OnClick", OpenPicker)
+
+    function btn:Refresh()
+        self:SetText(ItemText(ns.Get(self.key) or 0))
+        local enabled = (not def.dependsOn or ns.Get(def.dependsOn)) and true or false
+        self:SetEnabled(enabled)
+        local c = enabled and NORMAL_FONT_COLOR or GRAY_FONT_COLOR
+        label:SetTextColor(c:GetRGB())
+    end
+
+    table.insert(widgets, btn)
+    return btn, 24
+end
+
+-- Itemnamen werden teils erst nachgeladen
+local itemInfoWatcher = CreateFrame("Frame")
+itemInfoWatcher:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+itemInfoWatcher:SetScript("OnEvent", function()
+    if window and window:IsShown() then RefreshAll() end
+end)
 
 ---------------------------------------------------------------------------
 -- Fenster
@@ -106,7 +251,12 @@ local function BuildWindow()
         y = y - h - ROW_GAP
 
         for _, opt in ipairs(mod.options or {}) do
-            local _, sh = CreateCheck(content, 4 + SUB_INDENT, y, opt, mod.key)
+            local _, sh
+            if opt.type == "item" then
+                _, sh = CreateItemPicker(content, 4 + SUB_INDENT, y, opt)
+            else
+                _, sh = CreateCheck(content, 4 + SUB_INDENT, y, opt, mod.key)
+            end
             y = y - sh - ROW_GAP
         end
     end
@@ -171,6 +321,10 @@ function StrokkurQoL_OnAddonCompartmentClick()
 end
 
 SLASH_STROKKURQOL1 = "/sqol"
-SlashCmdList.STROKKURQOL = function()
+SlashCmdList.STROKKURQOL = function(msg)
+    if strtrim(msg or ""):lower() == "debug" and ns.DebugReminders then
+        ns.DebugReminders()
+        return
+    end
     ns.ToggleSettings()
 end
